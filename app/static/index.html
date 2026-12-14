@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini RAG</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --text:#1d1d1f; --muted:#6b6b70; --accent:#2b5fd9; --border:#e2e2e0; --err:#b42318; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:900px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  h2 { font-size:16px; margin:0 0 10px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:18px; margin-bottom:16px; }
+  .drop { border:2px dashed var(--border); border-radius:10px; padding:18px; text-align:center; color:var(--muted); }
+  .drop.over { border-color:var(--accent); }
+  .drop label { cursor:pointer; color:var(--accent); }
+  textarea, input[type=text] { width:100%; font:inherit; padding:10px; border:1px solid var(--border); border-radius:8px; background:#fff; color:var(--text); }
+  textarea { min-height:110px; resize:vertical; margin-top:12px; }
+  input[type=text] { margin-top:8px; }
+  button { font:inherit; background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 16px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:10px; margin-top:12px; align-items:center; flex-wrap:wrap; }
+  .status { color:var(--muted); font-size:13px; }
+  .status.error { color:var(--err); }
+  .answer { white-space:pre-wrap; font-size:16px; }
+  .answer.refusal { color:var(--muted); font-style:italic; }
+  sup.c { color:var(--accent); font-weight:600; margin:0 1px; }
+  .src { border-left:3px solid var(--border); padding:6px 10px; margin:10px 0; font-size:14px; }
+  .src.cited { border-color:var(--accent); }
+  .src .meta { color:var(--muted); font-size:12px; margin-bottom:2px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; font-size:13px; margin-top:12px; }
+  .stats div { background:var(--bg); border-radius:8px; padding:8px; }
+  .stats b { display:block; font-size:16px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Mini RAG</h1>
+  <p class="sub">Upload a document or paste text, then ask a question. Answers cite the passages they came from.</p>
+
+  <section class="card">
+    <h2>1. Add a document</h2>
+    <div class="drop" id="drop">
+      Drop a PDF, TXT or MD file here, or <label><input type="file" id="file" accept=".pdf,.txt,.md" hidden>choose a file</label>.
+      <div class="status" id="fileName">Max 2 MB.</div>
+    </div>
+    <textarea id="paste" placeholder="…or paste text here"></textarea>
+    <input type="text" id="title" placeholder="Optional title for pasted text" maxlength="80">
+    <div class="row">
+      <button id="ingestBtn">Index document</button>
+      <span class="status" id="ingestStatus"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>2. Ask a question</h2>
+    <input type="text" id="question" placeholder="e.g. How many days of annual leave do employees get?" maxlength="1000">
+    <div class="row">
+      <button id="askBtn" disabled>Ask</button>
+      <span class="status" id="askStatus">Index a document first.</span>
+    </div>
+  </section>
+
+  <section class="card hidden" id="result">
+    <h2>Answer</h2>
+    <div class="answer" id="answer"></div>
+    <div class="stats" id="stats"></div>
+    <h2 style="margin-top:18px">Sources</h2>
+    <div id="sources"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let docId = null;
+let chosenFile = null;
+
+function setStatus(el, msg, isError = false) {
+  el.textContent = msg;
+  el.className = isError ? "status error" : "status";
+}
+
+function errorMessage(data, fallback) {
+  if (data && typeof data.detail === "string") return data.detail;
+  return fallback;
+}
+
+const drop = $("drop");
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => {
+  e.preventDefault();
+  drop.classList.remove("over");
+  if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
+});
+$("file").addEventListener("change", (e) => { if (e.target.files[0]) setFile(e.target.files[0]); });
+
+function setFile(file) {
+  chosenFile = file;
+  $("fileName").textContent = `Selected: ${file.name}`;
+}
+
+$("ingestBtn").addEventListener("click", async () => {
+  const btn = $("ingestBtn");
+  const status = $("ingestStatus");
+  const pasted = $("paste").value.trim();
+  const form = new FormData();
+  if (chosenFile) {
+    form.append("file", chosenFile);
+  } else if (pasted) {
+    form.append("text", pasted);
+    form.append("title", $("title").value.trim() || "pasted-text");
+  } else {
+    setStatus(status, "Choose a file or paste some text first.", true);
+    return;
+  }
+  btn.disabled = true;
+  setStatus(status, "Indexing…");
+  try {
+    const res = await fetch("/api/documents", { method: "POST", body: form });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(errorMessage(data, `Upload failed (${res.status}).`));
+    docId = data.doc_id;
+    setStatus(status, `Indexed "${data.source}": ${data.chunks} chunks, about ${data.tokens} tokens, ${data.timings_ms.total} ms.`);
+    $("askBtn").disabled = false;
+    $("askStatus").textContent = "";
+  } catch (err) {
+    setStatus(status, err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("question").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); ask(); }
+});
+$("askBtn").addEventListener("click", ask);
+
+async function ask() {
+  const question = $("question").value.trim();
+  if (!question || !docId) return;
+  const btn = $("askBtn");
+  btn.disabled = true;
+  setStatus($("askStatus"), "Thinking…");
+  try {
+    const res = await fetch("/api/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, doc_id: docId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(errorMessage(data, `Query failed (${res.status}).`));
+    renderResult(data);
+    setStatus($("askStatus"), "");
+  } catch (err) {
+    setStatus($("askStatus"), err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderResult(d) {
+  $("result").classList.remove("hidden");
+
+  const answer = $("answer");
+  answer.textContent = "";
+  answer.className = d.no_answer ? "answer refusal" : "answer";
+  for (const part of d.answer.split(/(\[\d+(?:\s*,\s*\d+)*\])/g)) {
+    if (/^\[\d+(?:\s*,\s*\d+)*\]$/.test(part)) {
+      const sup = document.createElement("sup");
+      sup.className = "c";
+      sup.textContent = part;
+      answer.appendChild(sup);
+    } else {
+      answer.appendChild(document.createTextNode(part));
+    }
+  }
+
+  const u = d.usage || {};
+  const t = d.timings_ms || {};
+  const stats = $("stats");
+  stats.textContent = "";
+  const cells = [
+    ["Retrieval", `${t.retrieve_ms ?? "–"} ms`],
+    ["Rerank", `${t.rerank_ms ?? "–"} ms`],
+    ["LLM", `${t.llm_ms ?? "–"} ms`],
+    ["Total", `${t.total_ms ?? "–"} ms`],
+    ["Tokens in / out", u.prompt_tokens != null ? `${u.prompt_tokens} / ${u.completion_tokens}` : "–"],
+    ["Est. cost", u.est_cost_usd != null ? `$${u.est_cost_usd.toFixed(5)}` : "–"],
+  ];
+  for (const [label, value] of cells) {
+    const box = document.createElement("div");
+    const b = document.createElement("b");
+    b.textContent = value;
+    box.append(label, b);
+    stats.appendChild(box);
+  }
+
+  const sources = $("sources");
+  sources.textContent = "";
+  if (!d.sources.length) {
+    sources.textContent = "No sources were used for this answer.";
+    return;
+  }
+  for (const s of d.sources) {
+    const box = document.createElement("div");
+    box.className = "src" + (s.cited ? " cited" : "");
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = `[${s.index}] ${s.source}${s.section ? " · " + s.section : ""} · chunk ${s.position + 1} · relevance ${s.score.toFixed(2)}${s.cited ? " · cited" : ""}`;
+    const body = document.createElement("div");
+    body.textContent = s.text.length > 300 ? s.text.slice(0, 300) + "…" : s.text;
+    box.append(meta, body);
+    sources.appendChild(box);
+  }
+}
+</script>
+</body>
+</html>

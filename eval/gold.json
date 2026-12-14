@@ -1,0 +1,34 @@
+{
+  "corpus": "eval/sample_corpus.md",
+  "qa": [
+    {
+      "question": "How many days of annual leave do full-time employees get each year?",
+      "expected_snippets": ["24 days of annual leave"],
+      "answer_keywords": ["24"]
+    },
+    {
+      "question": "What is the maximum number of unused leave days that can be carried forward?",
+      "expected_snippets": ["up to 5 unused leave days"],
+      "answer_keywords": ["5"]
+    },
+    {
+      "question": "How long is the probation period for new employees?",
+      "expected_snippets": ["probation period of 6 months"],
+      "answer_keywords": ["6"]
+    },
+    {
+      "question": "What is the daily meal allowance when travelling for work?",
+      "expected_snippets": ["meals up to 800 INR per day"],
+      "answer_keywords": ["800"]
+    },
+    {
+      "question": "How quickly must a lost company laptop be reported to IT?",
+      "expected_snippets": ["within 24 hours"],
+      "answer_keywords": ["24"]
+    }
+  ],
+  "unanswerable": [
+    "What is the CEO's salary?",
+    "Does Lumen Labs provide a company car?"
+  ]
+}
